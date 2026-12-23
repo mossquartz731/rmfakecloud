@@ -18,6 +18,7 @@ type notification struct {
 	msg  *messages.WsMessage
 	uid  string
 	from string
+	to   string // only this device, when set
 }
 
 // Hub ws notificaiton hub
@@ -118,6 +119,22 @@ func (h *Hub) NotifyPasscodeReset(uid, deviceID, deviceName, requestID string) {
 }
 
 func (h *Hub) NotifyScreenshare(uid, fromClientID string, payload interface{}) {
+	h.NotifyScreenshareTo(uid, fromClientID, "", payload)
+}
+
+// NotifyScreenshareTo sends a screenshare signaling message to one device of the user,
+// or to all of them except the sender when toClientID is empty
+func (h *Hub) NotifyScreenshareTo(uid, fromClientID, toClientID string, payload interface{}) {
+	h.notifyScreenshare(messages.ScreenshareMessageEvent, uid, fromClientID, toClientID, payload)
+}
+
+// NotifyScreenshareRoomCreated tells the user's other devices that a room is open, so a desktop
+// app that is already running joins it (it calls join-active only at start)
+func (h *Hub) NotifyScreenshareRoomCreated(uid, fromClientID, roomID string) {
+	h.notifyScreenshare(messages.ScreenshareRoomCreatedEvent, uid, fromClientID, "", map[string]string{"roomId": roomID})
+}
+
+func (h *Hub) notifyScreenshare(event messages.NotificationType, uid, fromClientID, toClientID string, payload interface{}) {
 	payloadJSON, err := json.Marshal(payload)
 	if err != nil {
 		log.Errorf("hub: failed to marshal screenshare payload: %v", err)
@@ -135,7 +152,7 @@ func (h *Hub) NotifyScreenshare(uid, fromClientID string, payload interface{}) {
 			MessageID3: messageID,
 			Attributes: messages.Attributes{
 				Auth0UserID:    uid,
-				Event:          messages.ScreenshareMessageEvent,
+				Event:          event,
 				SourceDeviceID: fromClientID,
 			},
 			PublishTime:  timeStamp,
@@ -147,6 +164,7 @@ func (h *Hub) NotifyScreenshare(uid, fromClientID string, payload interface{}) {
 	h.notifications <- notification{
 		uid:  uid,
 		from: fromClientID,
+		to:   toClientID,
 		msg:  &msg,
 	}
 }
@@ -158,14 +176,14 @@ func (h *Hub) send(n notification) {
 
 	if clients, ok := h.userClients[uid]; ok {
 		for c := range clients {
-			if c.deviceID == n.from {
+			if c.deviceID == n.from || (n.to != "" && c.deviceID != n.to) {
 				continue
 				// log.Warn("sending to same device: ", c.deviceID)
 			}
 			select {
 			case c.notifications <- msg:
 			case <-c.done:
-				return
+				continue
 			default:
 				log.Warn("dropping notification")
 			}
@@ -279,11 +297,13 @@ outer:
 
 // ConnectWs upgrade the connection to websocket
 func (h *Hub) ConnectWs(uid, deviceID string, connection *websocket.Conn) {
+	// buffered: send() drops a notification when the writer is busy, which lost messages in a burst
+	// (a screenshare offer followed by its ICE candidates)
 	client := &wsClient{
 		uid:           uid,
 		deviceID:      deviceID,
 		hub:           h,
-		notifications: make(chan *messages.WsMessage),
+		notifications: make(chan *messages.WsMessage, 64),
 		done:          make(chan struct{}),
 	}
 	h.additions <- client
