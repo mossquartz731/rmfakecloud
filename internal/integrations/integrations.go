@@ -128,11 +128,11 @@ func fixProviderName(n string) string {
 		return "Slack"
 	case FtpProvider:
 		fallthrough
-	case LocalfsProvider:
-		fallthrough
 	case DropboxProvider:
 		return "Dropbox"
 	case GoogleProvider:
+		fallthrough
+	case LocalfsProvider:
 		fallthrough
 	case WebdavProvider:
 		return "GoogleDrive"
@@ -151,9 +151,9 @@ func ProviderType(n string) string {
 		return "Messaging"
 	case FtpProvider:
 		fallthrough
-	case LocalfsProvider:
-		fallthrough
 	case DropboxProvider:
+		fallthrough
+	case LocalfsProvider:
 		fallthrough
 	case WebdavProvider:
 		return "Storage"
