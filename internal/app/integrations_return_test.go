@@ -39,7 +39,7 @@ func TestNativeV2ReturnsKeepDeviceRenderedPDFAndOwnership(t *testing.T) {
 	require.NoError(t, json.Unmarshal(instances.Body.Bytes(), &response))
 	require.Len(t, response.Integrations, 1)
 	require.Equal(t, "Storage", response.Integrations[0].ProviderType)
-	require.Equal(t, "Dropbox", response.Integrations[0].Provider)
+	require.Equal(t, "GoogleDrive", response.Integrations[0].Provider)
 	payload := "%PDF-1.7\nbackground text and device-rendered ink\n%%EOF"
 	upload := request("alex", "POST", "/integrations/v2/storage/owner-return/files/root?name=Walkthrough&fileType=pdf", payload)
 	require.Equal(t, http.StatusOK, upload.Code)

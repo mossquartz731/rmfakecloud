@@ -75,6 +75,12 @@ func (app *App) registerRoutes(router *gin.Engine) {
 		c.Status(http.StatusOK)
 	})
 
+	// 204 makes mdm-agent mark the tablet enterprise-managed; 404 keeps it unmanaged without 403's 10 s retries.
+	notManaged := func(c *gin.Context) { c.Status(http.StatusNotFound) }
+	router.GET("/mdm/devices/v0/instruction", notManaged)
+	router.GET("/mdm/v1/instruction", notManaged)
+	router.POST("/mdm/v1/instruction/status", notManaged)
+
 	router.POST("/analytics/v2/events", app.analyticsReport)
 	//some telemetry stuff from ping.
 	router.POST("/v1/reports", app.nullReport)

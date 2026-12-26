@@ -28,6 +28,7 @@ import (
 	"github.com/ddvk/rmfakecloud/internal/storage"
 	"github.com/ddvk/rmfakecloud/internal/storage/fs"
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"github.com/golang-jwt/jwt/v4"
 	"github.com/gorilla/websocket"
 	log "github.com/sirupsen/logrus"
@@ -751,6 +752,10 @@ func (app *App) syncUpdateRootV3(c *gin.Context) {
 
 	uid := userID(c)
 	newgeneration, err := app.blobStorer.StoreBlob(uid, RootHash, bytes.NewBufferString(rootv3.Hash), rootv3.Generation)
+	if err == fs.ErrorWrongGeneration {
+		c.AbortWithStatus(http.StatusPreconditionFailed)
+		return
+	}
 	if err != nil {
 		log.Error(err)
 		c.AbortWithStatus(http.StatusInternalServerError)
@@ -1014,7 +1019,7 @@ func (app *App) integrationsCalendarEvents(c *gin.Context) {
 	}
 
 	now := time.Now().UTC()
-	response, err := provider.ListEvents(now, now.Add(24*time.Hour))
+	response, err := provider.ListEvents(now, now.Add(72*time.Hour))
 	if err != nil {
 		log.Error(err)
 		c.AbortWithStatus(http.StatusInternalServerError)
@@ -1216,6 +1221,7 @@ func (app *App) screenshareCreateRoom(c *gin.Context) {
 	deviceID := c.GetString(deviceIDKey)
 
 	room := app.roomManager.CreateRoom(uid, deviceID)
+	app.hub.NotifyScreenshareRoomCreated(uid, deviceID, room.RoomID)
 
 	c.JSON(http.StatusCreated, gin.H{
 		"roomId":     room.RoomID,
@@ -1246,7 +1252,13 @@ func (app *App) screenshareJoinActive(c *gin.Context) {
 }
 
 func (app *App) screenshareKeepalive(c *gin.Context) {
-	app.roomManager.Keepalive(c.Param("roomId"))
+	roomID := c.Param("roomId")
+	deviceID := c.GetString(deviceIDKey)
+	if _, err := uuid.Parse(roomID); err == nil && deviceID != "" &&
+		app.roomManager.RestoreRoom(roomID, userID(c), deviceID) {
+		app.hub.NotifyScreenshareRoomCreated(userID(c), deviceID, roomID)
+	}
+	app.roomManager.Keepalive(roomID)
 	c.Status(http.StatusOK)
 }
 
@@ -1281,9 +1293,23 @@ func (app *App) screenshareBroadcast(c *gin.Context) {
 		return
 	}
 
-	log.Debugf("Screenshare broadcast: room=%s from=%s payload=%s", roomID, deviceID, string(body))
-
+	var envelope struct {
+		Payload json.RawMessage `json:"payload"`
+	}
+	payload := body
+	if json.Unmarshal(body, &envelope) == nil && len(envelope.Payload) > 0 {
+		payload = envelope.Payload
+	}
+	var inner map[string]interface{}
+	if err := json.Unmarshal(payload, &inner); err != nil || inner == nil {
+		badReq(c, "invalid payload")
+		return
+	}
 	app.roomManager.AddBroadcast(roomID, deviceID, body)
+	inner["sourceDeviceID"] = deviceID
+	log.Infof("Screenshare broadcast: room=%s from=%s type=%v", roomID, deviceID, inner["type"])
+	app.hub.NotifyScreenshare(userID(c), deviceID, inner)
+
 	c.Status(http.StatusOK)
 }
 
@@ -1307,7 +1333,16 @@ func (app *App) screenshareDirect(c *gin.Context) {
 
 	log.Debugf("Screenshare direct: room=%s from=%s to=%s", roomID, deviceID, msg.TargetClientID)
 
+	var inner map[string]interface{}
+	if err := json.Unmarshal(msg.Payload, &inner); err != nil || inner == nil {
+		badReq(c, "invalid payload")
+		return
+	}
 	app.roomManager.AddDirect(roomID, deviceID, msg.TargetClientID, msg.Payload)
+	inner["sourceDeviceID"] = deviceID
+	log.Infof("Screenshare direct: room=%s from=%s to=%s type=%v", roomID, deviceID, msg.TargetClientID, inner["type"])
+	app.hub.NotifyScreenshareTo(userID(c), deviceID, msg.TargetClientID, inner)
+
 	c.Status(http.StatusOK)
 }
 
